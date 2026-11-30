@@ -176,3 +176,78 @@ def test_load_accounts_single_fallback(clean_imap_env):
 def test_load_accounts_none_configured(clean_imap_env):
     with pytest.raises(RuntimeError):
         invoice_watcher.load_accounts()
+
+
+# ---------------------------------------------------------------------------
+# IDLE-Schleife
+# ---------------------------------------------------------------------------
+
+class _FakeIdleClient:
+    """Minimaler IMAPClient-Ersatz für _idle_session; idle_check() liefern die Unterklassen."""
+
+    def __init__(self, *args, **kwargs):
+        self.idle_checks = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def login(self, *a): pass
+    def select_folder(self, *a, **k): pass
+    def search(self, *a): return []
+    def noop(self): pass
+    def idle(self): pass
+    def idle_done(self): pass
+
+
+class _ClosedConnectionClient(_FakeIdleClient):
+    """Verhält sich wie IMAPClient nach einem serverseitigen Verbindungsabbruch:
+    idle_check() kehrt sofort mit [] zurück (imapclient schluckt das EOF)."""
+
+    def idle_check(self, timeout=None):
+        self.idle_checks += 1
+        if self.idle_checks > 1000:
+            pytest.fail("IDLE-Schleife dreht ohne Pause (Busy Loop)")
+        return []
+
+
+def test_idle_session_reconnects_on_closed_connection(monkeypatch):
+    monkeypatch.setattr(invoice_watcher, "IMAPClient", _ClosedConnectionClient)
+    with pytest.raises(ConnectionError):
+        invoice_watcher._idle_session(ACCOUNT)
+
+
+class _StopIdle(Exception):
+    """Beendet die sonst endlose IDLE-Schleife im Test."""
+
+
+class _FakeClock:
+    """Ersetzt das time-Modul in invoice_watcher, damit Timeouts ohne Warten vergehen."""
+
+    def __init__(self):
+        self.now = 1000.0
+
+    def monotonic(self):
+        return self.now
+
+
+def test_idle_session_keeps_connection_on_regular_timeout(monkeypatch):
+    """Gegenprobe: Ein leeres Ergebnis nach regulär abgelaufenem Timeout ist der
+    Normalfall (keine neue Mail) und darf keinen Reconnect auslösen."""
+    clock = _FakeClock()
+
+    class _QuietServerClient(_FakeIdleClient):
+        def idle_check(self, timeout=None):
+            self.idle_checks += 1
+            if self.idle_checks > 2:
+                raise _StopIdle
+            clock.now += timeout  # Timeout läuft komplett ab, ohne Antwort
+            return []
+
+    monkeypatch.setattr(invoice_watcher, "IMAPClient", _QuietServerClient)
+    monkeypatch.setattr(invoice_watcher, "time", clock)
+    # Ohne Reconnect erreicht die Schleife den dritten idle_check()-Aufruf.
+    with pytest.raises(_StopIdle):
+        invoice_watcher._idle_session(ACCOUNT)

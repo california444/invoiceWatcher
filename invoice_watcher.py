@@ -190,6 +190,7 @@ def _idle_session(account: ImapAccount) -> None:
             elapsed = time.monotonic() - idle_start
             timeout = max(5, _IDLE_REFRESH_SECS - int(elapsed))
 
+            check_start = time.monotonic()
             try:
                 responses = client.idle_check(timeout=timeout)
             except Exception as exc:
@@ -203,6 +204,14 @@ def _idle_session(account: ImapAccount) -> None:
                     _idle_start(client, account)
                     continue
                 raise
+
+            # imapclient schluckt ein EOF (Server/NAT hat die Verbindung getrennt)
+            # und liefert dann sofort eine leere Liste – bei jedem weiteren Aufruf
+            # erneut. Ohne diese Prüfung dreht die Schleife bis zum nächsten
+            # IDLE-Refresh mit 100 % CPU. Leere Rückgabe deutlich vor dem Timeout
+            # → Verbindung als tot behandeln und über run() neu verbinden.
+            if not responses and time.monotonic() - check_start < timeout - 1:
+                raise ConnectionError("IDLE-Verbindung vom Server geschlossen (EOF)")
 
             # Neue Nachrichten vorhanden?
             has_new = any(
