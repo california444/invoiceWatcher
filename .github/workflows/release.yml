@@ -63,13 +63,13 @@ jobs:
           cache-to: type=gha,mode=max
 
       - name: Smoke-Test (Abhängigkeiten importierbar)
-        # invoice_watcher.py selbst braucht beim Import Zugangsdaten, daher
-        # die Pakete aus requirements.txt (inkl. PyMuPDF/lxml mit nativen
-        # Bibliotheken) und die übrigen Module direkt importieren.
+        # Pakete aus requirements.txt (inkl. PyMuPDF/lxml mit nativen
+        # Bibliotheken) und alle eigenen Module. Konfiguration wird erst beim
+        # Start gelesen, der Import braucht also keine Zugangsdaten.
         run: >
           docker run --rm --entrypoint python invoicewatcher:test
-          -c "import imapclient, certifi, facturx, lxml, pymupdf, PIL, qrcode, dotenv, openai;
-          import epc_qr, invoice_parser, llm_extractor, mailer; print('ok')"
+          -c "import imapclient, certifi, facturx, lxml, pymupdf, PIL, qrcode, dotenv, openai, fastapi, uvicorn, multipart;
+          import api, config, extraction, epc_qr, healthcheck, invoice_parser, invoice_watcher, llm_extractor, mailer, main; print('ok')"
 
       - name: pytest im gebauten Image
         # Im Image statt in einer eigenen Python-Umgebung: so laufen die Tests

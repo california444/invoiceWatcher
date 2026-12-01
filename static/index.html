@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GiroCode</title>
+<link rel="icon" href="data:,"><!-- verhindert die Anfrage nach /favicon.ico -->
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #ffffff; --text: #1d2330; --muted: #5d6676;
+    --border: #d5dae2; --accent: #2457c5; --accent-bg: #e8eefb;
+    --error: #b42318; --error-bg: #fdecea; --ok: #1a7f37;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #12151b; --card: #1b2029; --text: #e6e9ef; --muted: #9aa3b2;
+      --border: #333b48; --accent: #7ea6ff; --accent-bg: #1e2a44;
+      --error: #ff8a80; --error-bg: #3a1d1b; --ok: #5cc97b;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  main { max-width: 34rem; margin: 0 auto; padding: 2rem 1rem 3rem; }
+  h1 { font-size: 1.5rem; margin: 0 0 .25rem; }
+  .lead { color: var(--muted); margin: 0 0 1.5rem; }
+  .card {
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 12px; padding: 1.25rem; margin-bottom: 1rem;
+  }
+  #drop {
+    display: block; text-align: center; cursor: pointer;
+    border: 2px dashed var(--border); border-radius: 12px;
+    padding: 2.5rem 1rem; margin-bottom: 1rem; background: var(--card);
+    transition: border-color .15s, background .15s;
+  }
+  #drop.over { border-color: var(--accent); background: var(--accent-bg); }
+  #drop strong { display: block; font-size: 1.1rem; margin-bottom: .25rem; }
+  #drop span { color: var(--muted); font-size: .95rem; }
+  #file { position: absolute; width: 1px; height: 1px; opacity: 0; }
+  #drop:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .status { display: flex; gap: .75rem; align-items: center; }
+  .spinner {
+    width: 1.25rem; height: 1.25rem; flex: none; border-radius: 50%;
+    border: 3px solid var(--border); border-top-color: var(--accent);
+    animation: spin .8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .error { background: var(--error-bg); border-color: var(--error); color: var(--error); }
+  #qr {
+    display: block; width: 100%; max-width: 18rem; margin: 0 auto 1rem;
+    image-rendering: pixelated; background: #fff; border-radius: 8px;
+  }
+  dl { margin: 0; display: grid; grid-template-columns: auto 1fr auto; gap: .5rem .75rem; align-items: baseline; }
+  dt { color: var(--muted); font-size: .9rem; }
+  dd { margin: 0; overflow-wrap: anywhere; user-select: all; -webkit-user-select: all; }
+  @media (max-width: 30rem) {
+    /* Schmal: Beschriftung über dem Wert, damit IBAN & Co. die volle Breite haben */
+    dl { grid-template-columns: 1fr auto; gap: 0 .75rem; }
+    dt { grid-column: 1 / -1; margin-top: .6rem; }
+  }
+  button, .button {
+    font: inherit; font-size: .9rem; color: var(--accent); background: none;
+    border: 1px solid var(--border); border-radius: 8px; padding: .25rem .6rem;
+    cursor: pointer; text-decoration: none; display: inline-block;
+  }
+  button.primary, .button.primary { background: var(--accent); border-color: var(--accent); color: var(--card); }
+  .actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: 1rem; }
+  .source { color: var(--muted); font-size: .9rem; margin-top: 1rem; }
+  .copied { color: var(--ok); }
+  input[type=password] {
+    font: inherit; width: 100%; padding: .5rem .6rem; margin: .5rem 0;
+    color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
+  }
+  .hint { color: var(--muted); font-size: .85rem; }
+  footer { color: var(--muted); font-size: .85rem; text-align: center; }
+  footer a { color: inherit; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>GiroCode</h1>
+  <p class="lead">Rechnung ablegen – Zahlungsdaten und QR-Code für die Banking-App erscheinen hier.</p>
+
+  <label id="drop" for="file">
+    <strong>PDF oder XML hierher ziehen</strong>
+    <span>oder tippen, um Dateien auszuwählen. Mehrere Dateien derselben Rechnung zusammen ablegen.</span>
+    <input id="file" type="file" multiple accept=".pdf,.xml,application/pdf,application/xml,text/xml">
+  </label>
+
+  <div id="busy" class="card status" hidden role="status">
+    <div class="spinner"></div>
+    <div>
+      <div id="busy-text">Wird verarbeitet…</div>
+      <div class="hint">Rechnungen ohne E-Rechnungsdaten liest ein KI-Modell – das kann eine Minute dauern.</div>
+    </div>
+  </div>
+
+  <div id="error" class="card error" hidden role="alert"></div>
+
+  <form id="token-form" class="card" hidden>
+    <strong>Zugangstoken erforderlich</strong>
+    <input id="token" type="password" autocomplete="current-password" placeholder="API_TOKEN" required>
+    <div class="actions">
+      <button class="primary" type="submit">Speichern und erneut senden</button>
+    </div>
+    <p class="hint">Das Token wird nur in diesem Browser gespeichert.</p>
+  </form>
+
+  <section id="result" class="card" hidden>
+    <img id="qr" alt="GiroCode">
+    <dl id="fields"></dl>
+    <p id="source" class="source"></p>
+    <div class="actions">
+      <a id="download" class="button primary" download="girocode.png">PNG speichern</a>
+      <button id="again" type="button">Nächste Rechnung</button>
+    </div>
+  </section>
+
+  <footer>
+    <a id="forget" href="#" hidden>Gespeichertes Token vergessen</a>
+  </footer>
+</main>
+
+<script>
+"use strict";
+(function () {
+  var TOKEN_KEY = "girocode-token";
+  var $ = function (id) { return document.getElementById(id); };
+  var pending = null;  // zuletzt gewählte Dateien, für erneutes Senden nach Token-Eingabe
+
+  // localStorage kann in privaten Fenstern fehlen oder werfen
+  function loadToken() { try { return localStorage.getItem(TOKEN_KEY) || ""; } catch (e) { return ""; } }
+  function saveToken(t) { try { localStorage.setItem(TOKEN_KEY, t); } catch (e) {} }
+  function clearToken() { try { localStorage.removeItem(TOKEN_KEY); } catch (e) {} }
+  function updateForget() { $("forget").hidden = !loadToken(); }
+
+  function show(id) {
+    ["busy", "error", "token-form", "result"].forEach(function (x) { $(x).hidden = x !== id; });
+  }
+
+  function showError(message) {
+    $("error").textContent = message;
+    show("error");
+  }
+
+  // --- Drag & Drop -------------------------------------------------------
+  var drop = $("drop");
+  ["dragenter", "dragover"].forEach(function (type) {
+    drop.addEventListener(type, function (e) { e.preventDefault(); drop.classList.add("over"); });
+  });
+  ["dragleave", "drop"].forEach(function (type) {
+    drop.addEventListener(type, function () { drop.classList.remove("over"); });
+  });
+  drop.addEventListener("drop", function (e) {
+    e.preventDefault();
+    if (e.dataTransfer && e.dataTransfer.files.length) upload(e.dataTransfer.files);
+  });
+  // Daneben fallen gelassene Dateien nicht vom Browser öffnen lassen
+  window.addEventListener("dragover", function (e) { e.preventDefault(); });
+  window.addEventListener("drop", function (e) { e.preventDefault(); });
+
+  $("file").addEventListener("change", function () {
+    if (this.files.length) upload(this.files);
+    this.value = "";  // dieselbe Datei erneut wählbar
+  });
+
+  // --- Upload ------------------------------------------------------------
+  function upload(files) {
+    pending = Array.prototype.slice.call(files);
+    var form = new FormData();
+    pending.forEach(function (f) { form.append("file", f, f.name); });
+
+    var headers = {};
+    var token = loadToken();
+    if (token) headers.Authorization = "Bearer " + token;
+
+    $("busy-text").textContent = pending.length === 1
+      ? "„" + pending[0].name + "“ wird verarbeitet…"
+      : pending.length + " Dateien werden verarbeitet…";
+    show("busy");
+
+    fetch("girocode", { method: "POST", body: form, headers: headers })
+      .then(function (res) {
+        return res.json().catch(function () { return {}; }).then(function (body) {
+          return { status: res.status, body: body };
+        });
+      })
+      .then(function (r) {
+        if (r.status === 401) {
+          if (token) clearToken();
+          updateForget();
+          show("token-form");
+          $("token").focus();
+        } else if (r.status === 200 && r.body.png) {
+          showResult(r.body);
+        } else {
+          showError(r.body.error || ("Unerwartete Antwort (HTTP " + r.status + ")."));
+        }
+      })
+      .catch(function () {
+        showError("Server nicht erreichbar. Bist du im richtigen Netz?");
+      });
+  }
+
+  $("token-form").addEventListener("submit", function (e) {
+    e.preventDefault();
+    var t = $("token").value.trim();
+    if (!t) return;
+    saveToken(t);
+    $("token").value = "";
+    updateForget();
+    if (pending) upload(pending);
+  });
+
+  $("forget").addEventListener("click", function (e) {
+    e.preventDefault();
+    clearToken();
+    updateForget();
+  });
+
+  // --- Ergebnis ----------------------------------------------------------
+  function formatIban(iban) { return iban.replace(/(.{4})/g, "$1 ").trim(); }
+  function formatAmount(amount) {
+    var n = Number(amount);
+    if (!n) return "– (in der Banking-App eintragen)";
+    return n.toLocaleString("de-DE", { style: "currency", currency: "EUR" });
+  }
+
+  function addField(label, display, copyValue) {
+    var dt = document.createElement("dt");
+    dt.textContent = label;
+    var dd = document.createElement("dd");
+    dd.textContent = display || "–";
+    var cell = document.createElement("div");
+    if (copyValue) {
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.textContent = "Kopieren";
+      btn.addEventListener("click", function () { copy(copyValue, btn); });
+      cell.appendChild(btn);
+    }
+    $("fields").append(dt, dd, cell);
+  }
+
+  function showResult(d) {
+    var src = "data:image/png;base64," + d.png;
+    $("qr").src = src;
+    $("download").href = src;
+    $("fields").textContent = "";
+    addField("Empfänger", d.name, d.name);
+    addField("IBAN", formatIban(d.iban), d.iban);
+    if (d.bic) addField("BIC", d.bic, d.bic);
+    addField("Betrag", formatAmount(d.amount), Number(d.amount) ? d.amount.replace(".", ",") : "");
+    addField("Verwendungszweck", d.reference, d.reference);
+    $("source").textContent = "Quelle: " + d.source + ". Bitte vor dem Überweisen prüfen.";
+    show("result");
+  }
+
+  $("again").addEventListener("click", function () {
+    show(null);
+    $("file").click();
+  });
+
+  // Clipboard-API gibt es nur über HTTPS/localhost; im LAN per http daher Fallback
+  function copy(text, btn) {
+    var done = function () {
+      var old = btn.textContent;
+      btn.textContent = "Kopiert";
+      btn.classList.add("copied");
+      setTimeout(function () { btn.textContent = old; btn.classList.remove("copied"); }, 1500);
+    };
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(text).then(done, function () { legacyCopy(text) && done(); });
+    } else if (legacyCopy(text)) {
+      done();
+    }
+  }
+
+  function legacyCopy(text) {
+    var ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    ta.setSelectionRange(0, text.length);  // iOS
+    var ok = false;
+    try { ok = document.execCommand("copy"); } catch (e) {}
+    document.body.removeChild(ta);
+    return ok;
+  }
+
+  updateForget();
+})();
+</script>
+</body>
+</html>

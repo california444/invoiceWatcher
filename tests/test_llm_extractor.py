@@ -3,6 +3,7 @@ import io
 import json
 from types import SimpleNamespace
 
+import openai
 import pytest
 from PIL import Image
 
@@ -115,3 +116,53 @@ def test_extract_from_pdf_stops_at_first_hit(monkeypatch):
 
     assert result["iban"] == "DE89370400440532013000"
     assert len(client.requests) == 2
+
+
+# ---------------------------------------------------------------------------
+# API-Fehler: Ausnahme statt None (Ausfall ≠ "keine Rechnung")
+# ---------------------------------------------------------------------------
+
+class BrokenClient:
+    def __init__(self, exc: Exception):
+        self.calls = 0
+
+        def create(**kwargs):
+            self.calls += 1
+            raise exc
+
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=create))
+
+
+class _Timeout(openai.APITimeoutError):
+    """Timeout ohne echten HTTP-Request (Konstruktor des SDK braucht einen)."""
+
+    def __init__(self):
+        Exception.__init__(self, "Request timed out.")
+
+
+class _ServerError(openai.APIError):
+    def __init__(self):
+        Exception.__init__(self, "500 Internal Server Error")
+
+
+def _connection_error():
+    return _Timeout()
+
+
+def _status_error():
+    return _ServerError()
+
+
+@pytest.mark.parametrize("make_exc", [_connection_error, _status_error])
+def test_query_api_raises_on_api_error(make_exc):
+    with pytest.raises(llm_extractor.LlmApiError, match="modell"):
+        llm_extractor._query_api(BrokenClient(make_exc()), "x", "modell")
+
+
+def test_extract_from_pdf_stops_at_api_error(monkeypatch):
+    client = BrokenClient(_connection_error())
+    monkeypatch.setattr(llm_extractor, "OpenAI", lambda **_: client)
+
+    with pytest.raises(llm_extractor.LlmApiError):
+        llm_extractor.extract_from_pdf(make_pdf(pages=3), "http://x", "key", "m", 0)
+    assert client.calls == 1

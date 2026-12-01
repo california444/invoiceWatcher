@@ -1,129 +1,41 @@
 """
-invoice_watcher.py – IMAP-IDLE-basierter Rechnungsmonitor
+invoice_watcher.py – IMAP-IDLE-basierter Rechnungsmonitor (Feature ENABLE_MAIL_WATCHER)
 
 Workflow:
   1. Verbindet sich per IMAP IDLE mit dem Posteingang.
   2. Bei neuen E-Mails: PDF- und XML-Anhänge extrahieren.
-  3. Strukturierte Rechnung parsen (ZUGFeRD/Factur-X oder XRechnung).
-  4. Fallback: LLM (OpenAI-kompatible API) analysiert PDF-Seiten als Bilder.
-  5. Aus den Zahlungsdaten einen GiroCode/EPC-QR-Code erzeugen.
-  6. QR-Code per E-Mail an den Absender der Rechnungsmail zurücksenden.
+  3. Zahlungsdaten gewinnen (extraction.py): XRechnung → ZUGFeRD/Factur-X → LLM.
+  4. Aus den Zahlungsdaten einen GiroCode/EPC-QR-Code erzeugen.
+  5. QR-Code per E-Mail an den Absender der Rechnungsmail zurücksenden.
 
 Mehrere IMAP-Konten:
-  Nummerierte Env-Vars IMAP_HOST_0, IMAP_HOST_1, … definieren mehrere Konten.
-  Jedes Konto wird in einem eigenen Thread überwacht.
-  Fallback: IMAP_HOST (ohne Suffix) für ein einzelnes Konto.
-
-Starten:
-  cp .env.example .env   # Zugangsdaten eintragen
-  pip install -r requirements.txt
-  python invoice_watcher.py
+  Nummerierte Env-Vars IMAP_HOST_0, IMAP_HOST_1, … definieren mehrere Konten
+  (siehe config.load_accounts). Jedes Konto wird in einem eigenen Thread überwacht.
 """
 import email
 import logging
-import os
 import ssl
-import threading
 import time
-from dataclasses import dataclass
 from email.message import Message
 from email.utils import getaddresses, parseaddr
 from typing import Optional
 
 import certifi
-from dotenv import load_dotenv
 from imapclient import IMAPClient
 
-from epc_qr import PaymentData, generate_epc_qr
-from invoice_parser import parse_pdf, parse_xml_attachment
-from llm_extractor import extract_from_pdf
+import config
+from config import ImapAccount
+from epc_qr import generate_epc_qr
+from extraction import extract_attachments, extract_payment_data, mask_iban, to_payment
+from llm_extractor import LlmApiError
 from mailer import send_girocode
 
-# ---------------------------------------------------------------------------
-# Logging
-# ---------------------------------------------------------------------------
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S",
-)
 logger = logging.getLogger(__name__)
-
-# ---------------------------------------------------------------------------
-# Konfiguration aus .env
-# ---------------------------------------------------------------------------
-load_dotenv()
-
-SMTP_HOST = os.environ["SMTP_HOST"]
-SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
-SMTP_USER = os.environ["SMTP_USER"]
-SMTP_PASSWORD = os.environ["SMTP_PASSWORD"]
-SMTP_FROM = os.getenv("SMTP_FROM", SMTP_USER)
-
-LLM_API_BASE_URL = os.getenv("LLM_API_BASE_URL", "https://openrouter.ai/api/v1")
-LLM_API_KEY = os.environ["LLM_API_KEY"]
-LLM_MODEL = os.getenv("LLM_MODEL", "qwen/qwen3-vl-8b-instruct")
-LLM_MAX_PAGES = int(os.getenv("LLM_MAX_PAGES", "3"))  # 0 = alle Seiten
 
 # IDLE wird alle 28 Minuten erneuert (Server-Timeout liegt meist bei 30 Min.)
 _IDLE_REFRESH_SECS = 28 * 60
 # Wartezeit bei Verbindungsfehlern vor erneutem Verbindungsversuch
 _RECONNECT_DELAY_SECS = 30
-
-
-# ---------------------------------------------------------------------------
-# IMAP-Konto-Konfiguration
-# ---------------------------------------------------------------------------
-
-@dataclass
-class ImapAccount:
-    host: str
-    port: int
-    user: str
-    password: str
-    mailbox: str
-    target_recipient: Optional[str] = None
-
-
-def load_accounts() -> list[ImapAccount]:
-    """
-    Lädt IMAP-Konten aus nummerierten Env-Vars (IMAP_HOST_0, IMAP_HOST_1, …).
-    Fallback: IMAP_HOST (ohne Suffix) für ein einzelnes Konto.
-    """
-    accounts: list[ImapAccount] = []
-    index = 0
-    while True:
-        host = os.getenv(f"IMAP_HOST_{index}")
-        if not host:
-            break
-        accounts.append(ImapAccount(
-            host=host,
-            port=int(os.getenv(f"IMAP_PORT_{index}", "993")),
-            user=os.environ[f"IMAP_USER_{index}"],
-            password=os.environ[f"IMAP_PASSWORD_{index}"],
-            mailbox=os.getenv(f"IMAP_MAILBOX_{index}", "INBOX"),
-            target_recipient=os.getenv(f"IMAP_TARGET_RECIPIENT_{index}"),
-        ))
-        index += 1
-
-    # Fallback auf einzelnes Konto ohne Suffix
-    if not accounts and os.getenv("IMAP_HOST"):
-        accounts.append(ImapAccount(
-            host=os.environ["IMAP_HOST"],
-            port=int(os.getenv("IMAP_PORT", "993")),
-            user=os.environ["IMAP_USER"],
-            password=os.environ["IMAP_PASSWORD"],
-            mailbox=os.getenv("IMAP_MAILBOX", "INBOX"),
-            target_recipient=os.getenv("IMAP_TARGET_RECIPIENT"),
-        ))
-
-    if not accounts:
-        raise RuntimeError(
-            "Keine IMAP-Konten konfiguriert. "
-            "Bitte IMAP_HOST_0 / IMAP_USER_0 / … oder IMAP_HOST / IMAP_USER / … setzen."
-        )
-
-    return accounts
 
 
 # ---------------------------------------------------------------------------
@@ -251,6 +163,12 @@ def _process_unseen(client: IMAPClient, processed_uids: set[int], account: ImapA
         processed_uids.add(uid)
         try:
             mark_seen = _handle_message(uid, raw, account)
+        except LlmApiError as exc:
+            # Nicht als gelesen markieren: Die Rechnung wird nach dem nächsten
+            # Reconnect bzw. Neustart erneut versucht, statt verloren zu gehen.
+            logger.error("[%s] UID %d: %s – Mail bleibt ungelesen, neuer Versuch "
+                         "nach Reconnect/Neustart.", account.user, uid, exc)
+            continue
         except Exception as exc:
             logger.error("[%s] Fehler bei Verarbeitung von UID %d: %s",
                          account.user, uid, exc, exc_info=True)
@@ -306,13 +224,13 @@ def _handle_message(uid: int, raw: bytes, account: ImapAccount) -> bool:
 
     logger.info("[%s] Verarbeite UID %d von %s: %s", account.user, uid, sender, subject)
 
-    pdfs, xmls = _extract_attachments(msg)
+    pdfs, xmls = extract_attachments(msg)
 
     if not pdfs and not xmls:
         logger.info("[%s] UID %d: keine PDF/XML-Anhänge – übersprungen.", account.user, uid)
         return True
 
-    payment_data, source = _extract_payment_data(pdfs, xmls)
+    payment_data, source = extract_payment_data(pdfs, xmls)
 
     if not payment_data:
         logger.info("[%s] UID %d: keine Zahlungsdaten extrahierbar – übersprungen.",
@@ -332,27 +250,21 @@ def _handle_message(uid: int, raw: bytes, account: ImapAccount) -> bool:
         "  Verwendungszweck: %s",
         account.user, uid, source,
         payment_data.get("name") or "-",
-        payment_data.get("iban") or "-",
+        mask_iban(payment_data.get("iban")),
         payment_data.get("bic") or "-",
         float(payment_data.get("amount") or 0),
         payment_data.get("reference") or "-",
     )
 
-    pd = PaymentData(
-        name=payment_data.get("name") or "",
-        iban=payment_data["iban"],
-        bic=payment_data.get("bic") or "",
-        amount=float(payment_data.get("amount") or 0),
-        reference=payment_data.get("reference") or "",
-    )
-    qr_png = generate_epc_qr(pd)
+    qr_png = generate_epc_qr(to_payment(payment_data))
 
+    smtp = config.smtp()
     send_girocode(
-        smtp_host=SMTP_HOST,
-        smtp_port=SMTP_PORT,
-        smtp_user=SMTP_USER,
-        smtp_password=SMTP_PASSWORD,
-        smtp_from=SMTP_FROM,
+        smtp_host=smtp.host,
+        smtp_port=smtp.port,
+        smtp_user=smtp.user,
+        smtp_password=smtp.password,
+        smtp_from=smtp.sender,
         recipient=qr_recipient,
         subject=subject,
         payment_data=payment_data,
@@ -362,97 +274,3 @@ def _handle_message(uid: int, raw: bytes, account: ImapAccount) -> bool:
     )
     logger.info("[%s] UID %d: GiroCode erfolgreich gesendet.", account.user, uid)
     return True
-
-
-def _extract_payment_data(
-    pdfs: list[bytes],
-    xmls: list[bytes],
-) -> tuple[Optional[dict], str]:
-    """
-    Extrahiert Zahlungsdaten aus PDFs/XMLs.
-    Gibt (payment_data, source_name) zurück.
-    Reihenfolge: XRechnung-XML → ZUGFeRD/Factur-X → LLM-Fallback.
-    """
-    # 1. XRechnung als standalone XML-Anhang
-    for xml_bytes in xmls:
-        data = parse_xml_attachment(xml_bytes)
-        if data:
-            return data, "XRechnung"
-
-    # 2. ZUGFeRD / Factur-X (XML eingebettet in PDF)
-    for pdf_bytes in pdfs:
-        data = parse_pdf(pdf_bytes)
-        if data:
-            return data, "ZUGFeRD/Factur-X"
-
-    # 3. LLM-Fallback via API
-    if pdfs:
-        logger.info("Kein strukturiertes Format gefunden – starte LLM-Analyse…")
-        for pdf_bytes in pdfs:
-            data = extract_from_pdf(pdf_bytes, LLM_API_BASE_URL, LLM_API_KEY, LLM_MODEL, LLM_MAX_PAGES)
-            if data:
-                return data, f"LLM ({LLM_MODEL})"
-
-    return None, ""
-
-
-def _extract_attachments(msg: Message) -> tuple[list[bytes], list[bytes]]:
-    """
-    Extrahiert PDF- und XML-Anhänge aus einer E-Mail-Nachricht.
-    Gibt (pdf_list, xml_list) zurück.
-    """
-    pdfs: list[bytes] = []
-    xmls: list[bytes] = []
-
-    for part in msg.walk():
-        content_type = part.get_content_type()
-        disposition = part.get("Content-Disposition", "")
-        filename = (part.get_filename() or "").lower()
-
-        payload = part.get_payload(decode=True)
-        if not payload:
-            continue
-
-        is_pdf = content_type == "application/pdf" or filename.endswith(".pdf")
-        is_xml = (
-            content_type in ("application/xml", "text/xml")
-            or filename.endswith(".xml")
-        ) and "attachment" in disposition
-
-        if is_pdf:
-            pdfs.append(payload)
-        elif is_xml:
-            xmls.append(payload)
-
-    return pdfs, xmls
-
-
-# ---------------------------------------------------------------------------
-# Entry Point
-# ---------------------------------------------------------------------------
-
-if __name__ == "__main__":
-    # Vom Docker-Build gesetzt (siehe Dockerfile); lokal leer.
-    if os.getenv("APP_REVISION"):
-        logger.info("Revision %s (Basis-Image %s)",
-                    os.getenv("APP_REVISION"), os.getenv("APP_BASE_IMAGE") or "?")
-    accounts = load_accounts()
-    logger.info("%d IMAP-Konto/Konten geladen.", len(accounts))
-
-    if len(accounts) == 1:
-        # Einzelnes Konto – direkt im Hauptthread ausführen
-        run(accounts[0])
-    else:
-        # Mehrere Konten – je ein Daemon-Thread
-        threads = [
-            threading.Thread(target=run, args=(account,), daemon=True, name=account.user)
-            for account in accounts
-        ]
-        for t in threads:
-            t.start()
-
-        stop = threading.Event()
-        try:
-            stop.wait()
-        except KeyboardInterrupt:
-            logger.info("Invoice Watcher beendet.")

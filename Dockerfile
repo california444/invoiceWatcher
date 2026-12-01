@@ -22,6 +22,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 # CACHEBUST stillschweigend einen alten Stand; so entspricht das Image
 # genau dem Commit, aus dem es gebaut wurde.
 COPY *.py ./
+COPY static/ ./static/
 
 # Nicht-Root-Benutzer
 RUN addgroup --system app && adduser --system --ingroup app app
@@ -37,4 +38,10 @@ ENV APP_BASE_IMAGE=${BASE_IMAGE} \
 
 USER app
 
-ENTRYPOINT ["python", "invoice_watcher.py"]
+# HTTP-API (nur mit ENABLE_HTTP_API=true, Port über API_PORT änderbar)
+EXPOSE 8000
+# Prüft /health nur bei aktiver API, sonst immer gesund (siehe healthcheck.py)
+HEALTHCHECK --interval=60s --timeout=10s --start-period=20s --retries=3 \
+    CMD ["python", "healthcheck.py"]
+
+ENTRYPOINT ["python", "main.py"]
