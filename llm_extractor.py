@@ -17,6 +17,15 @@ from openai import OpenAI, APIError
 
 logger = logging.getLogger(__name__)
 
+
+class LlmApiError(Exception):
+    """Die LLM-API war nicht erreichbar oder hat mit einem Fehler geantwortet.
+
+    Bewusst kein None wie bei "keine Rechnung erkannt": Aufrufer sollen einen
+    Ausfall von einem negativen Ergebnis unterscheiden können (API → 502,
+    Watcher → Mail bleibt ungelesen und wird später erneut versucht).
+    """
+
 # Prompt fordert strukturierte JSON-Ausgabe
 _SYSTEM_PROMPT = (
     "You are an invoice data extraction assistant. "
@@ -58,6 +67,9 @@ def extract_from_pdf(
     """
     Sendet PDF-Seiten als Bilder an eine OpenAI-kompatible API und extrahiert Zahlungsdaten.
     Gibt ein dict {name, iban, bic, amount, reference} zurück oder None.
+
+    Raises:
+        LlmApiError: API nicht erreichbar oder Fehlerantwort.
 
     max_pages: Maximale Anzahl Seiten (0 = alle Seiten).
     """
@@ -120,8 +132,8 @@ def _query_api(client: OpenAI, image_b64: str, model: str) -> Optional[dict]:
             timeout=120,
         )
     except APIError as e:
-        logger.error("API-Fehler: %s", e)
-        return None
+        # Umfasst auch Verbindungsfehler und Timeouts (APIConnectionError).
+        raise LlmApiError(f"LLM-API-Fehler ({model}): {e}") from e
 
     try:
         content = response.choices[0].message.content or ""

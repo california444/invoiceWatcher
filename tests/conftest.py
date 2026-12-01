@@ -4,6 +4,7 @@ damit keine Binärdateien im Repo liegen müssen.
 """
 import os
 import sys
+from email.message import EmailMessage
 from pathlib import Path
 
 import pymupdf
@@ -11,19 +12,6 @@ import pytest
 
 # Module liegen im Repo-Root, nicht in einem Paket
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-
-# invoice_watcher liest Pflicht-Variablen schon beim Import. load_dotenv()
-# überschreibt bereits gesetzte Variablen nicht, eine lokale .env bleibt
-# also ohne Einfluss auf diese Werte.
-for _key, _value in {
-    "SMTP_HOST": "smtp.example.invalid",
-    "SMTP_USER": "watcher@example.invalid",
-    "SMTP_PASSWORD": "test",
-    "LLM_API_KEY": "test",
-    "LLM_MODEL": "test-model",
-}.items():
-    os.environ.setdefault(_key, _value)
-
 
 IBAN = "DE89370400440532013000"
 BIC = "COBADEFFXXX"
@@ -108,6 +96,24 @@ def make_pdf(attachments: dict[str, bytes] | None = None, pages: int = 1) -> byt
     return data
 
 
+def make_mail(*, pdfs=(), xmls=(), to="rechnung@example.invalid", cc=None,
+              sender="Muster GmbH <buchhaltung@muster.invalid>") -> EmailMessage:
+    """Rechnungsmail mit den angegebenen PDF- und XML-Anhängen."""
+    msg = EmailMessage()
+    msg["From"] = sender
+    msg["To"] = to
+    if cc:
+        msg["Cc"] = cc
+    msg["Subject"] = "Ihre Rechnung"
+    msg["Message-ID"] = "<rechnung-1@muster.invalid>"
+    msg.set_content("Anbei die Rechnung.")
+    for i, pdf in enumerate(pdfs):
+        msg.add_attachment(pdf, maintype="application", subtype="pdf", filename=f"rechnung{i}.pdf")
+    for i, xml in enumerate(xmls):
+        msg.add_attachment(xml, maintype="application", subtype="xml", filename=f"rechnung{i}.xml")
+    return msg
+
+
 @pytest.fixture
 def cii() -> bytes:
     return make_cii()
@@ -116,3 +122,28 @@ def cii() -> bytes:
 @pytest.fixture
 def ubl() -> bytes:
     return make_ubl()
+
+
+# Präfixe aller Variablen, die config.py liest
+_CONFIG_PREFIXES = ("IMAP_", "SMTP_", "LLM_", "ENABLE_", "API_", "MAX_UPLOAD_")
+
+
+@pytest.fixture(autouse=True)
+def base_env(monkeypatch):
+    """Definierte Umgebung für jeden Test: nichts aus Shell oder .env, nur Dummy-Werte.
+
+    Seit config.py Werte erst beim Aufruf liest, lassen sich Variablen pro Test
+    mit monkeypatch.setenv/delenv ändern.
+    """
+    for key in list(os.environ):
+        if key.startswith(_CONFIG_PREFIXES):
+            monkeypatch.delenv(key)
+    for key, value in {
+        "SMTP_HOST": "smtp.example.invalid",
+        "SMTP_USER": "watcher@example.invalid",
+        "SMTP_PASSWORD": "test",
+        "LLM_API_KEY": "test",
+        "LLM_MODEL": "test-model",
+    }.items():
+        monkeypatch.setenv(key, value)
+    return monkeypatch
