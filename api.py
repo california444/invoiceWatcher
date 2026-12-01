@@ -3,6 +3,7 @@ api.py – HTTP-API (Feature ENABLE_HTTP_API)
 
   POST /girocode  Rechnung (PDF und/oder XML, Feld "file", mehrfach erlaubt)
                   → Zahlungsdaten + GiroCode als Base64-PNG (JSON)
+  GET  /          → Web-Oberfläche (static/index.html, Drag & Drop)
   GET  /health    → "ok"
 
 Authentifizierung: Ist API_TOKEN gesetzt, verlangt POST /girocode den Header
@@ -14,11 +15,12 @@ import base64
 import hmac
 import json
 import logging
+from pathlib import Path
 from typing import Annotated, Optional
 
 from fastapi import Depends, FastAPI, File, Header, UploadFile
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from starlette.exceptions import HTTPException
 
 import config
@@ -27,6 +29,8 @@ from extraction import extract_payment_data, mask_iban, to_payment
 from llm_extractor import LlmApiError
 
 logger = logging.getLogger(__name__)
+
+_INDEX_HTML = Path(__file__).resolve().parent / "static" / "index.html"
 
 # Keine automatische Doku (/docs, /openapi.json): nicht nötig und würde
 # ohne Token die Endpunkte offenlegen.
@@ -124,6 +128,25 @@ def classify(data: bytes) -> Optional[str]:
     if head.startswith(b"<"):
         return "xml"
     return None
+
+
+@app.get("/", response_class=HTMLResponse)
+def index() -> HTMLResponse:
+    # Ohne Token erreichbar: Die Seite enthält keine Daten, geschützt ist der Upload.
+    return HTMLResponse(
+        _INDEX_HTML.read_text(encoding="utf-8"),
+        headers={
+            "Cache-Control": "no-cache",
+            # Nur eigene Inhalte; Bilder als data:-URL für den QR-Code
+            "Content-Security-Policy": (
+                "default-src 'self'; img-src 'self' data:; "
+                "style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
+                "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+            ),
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer",
+        },
+    )
 
 
 @app.get("/health", response_class=PlainTextResponse)

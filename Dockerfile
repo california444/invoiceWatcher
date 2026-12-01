@@ -22,6 +22,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 # CACHEBUST stillschweigend einen alten Stand; so entspricht das Image
 # genau dem Commit, aus dem es gebaut wurde.
 COPY *.py ./
+COPY static/ ./static/
 
 # Nicht-Root-Benutzer
 RUN addgroup --system app && adduser --system --ingroup app app

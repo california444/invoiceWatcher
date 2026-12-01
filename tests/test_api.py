@@ -183,3 +183,23 @@ def test_health_needs_no_token(client, base_env):
 ])
 def test_classify(data, expected):
     assert api.classify(data) == expected
+
+
+# ---------------------------------------------------------------------------
+# Web-Oberfläche
+# ---------------------------------------------------------------------------
+
+def test_index_serves_web_ui_without_token(client, base_env):
+    base_env.setenv("API_TOKEN", "geheim")
+    response = client.get("/")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/html")
+    assert 'type="file"' in response.text
+    assert 'fetch("girocode"' in response.text
+    assert "frame-ancestors 'none'" in response.headers["content-security-policy"]
+
+
+def test_index_has_no_external_resources(client):
+    html = client.get("/").text
+    for marker in ("http://", "https://", 'src="//', 'href="//'):
+        assert marker not in html
