@@ -38,4 +38,10 @@ ENV APP_BASE_IMAGE=${BASE_IMAGE} \
 
 USER app
 
+# HTTP-API (nur mit ENABLE_HTTP_API=true, Port über API_PORT änderbar)
+EXPOSE 8000
+# Prüft /health nur bei aktiver API, sonst immer gesund (siehe healthcheck.py)
+HEALTHCHECK --interval=60s --timeout=10s --start-period=20s --retries=3 \
+    CMD ["python", "healthcheck.py"]
+
 ENTRYPOINT ["python", "main.py"]

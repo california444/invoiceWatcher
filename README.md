@@ -1,7 +1,13 @@
 # Invoice Watcher
 
-Überwacht einen E-Mail-Posteingang per IMAP IDLE und erzeugt automatisch
-einen **GiroCode / EPC-QR-Code** aus eingehenden Rechnungen.
+Erzeugt aus Rechnungen einen **GiroCode / EPC-QR-Code** für die Banking-App.
+Zwei Betriebsarten, einzeln per Feature-Schalter aktivierbar:
+
+- **Mail-Watcher** (`ENABLE_MAIL_WATCHER`, Standard: an): überwacht Postfächer
+  per IMAP IDLE und schickt den GiroCode per E-Mail an den Absender zurück.
+- **HTTP-API mit Web-Oberfläche** (`ENABLE_HTTP_API`, Standard: aus): Rechnung
+  im Browser ablegen oder per Kurzbefehl aus dem Teilen-Menü schicken, der
+  GiroCode kommt sofort zurück.
 
 ## Funktionsweise
 
@@ -34,7 +40,9 @@ Neue E-Mail mit PDF-Anhang
 ## Voraussetzungen
 
 - Python 3.11+ (Docker-Image: Python 3.13 auf Debian 13 "trixie")
-- API-Key eines OpenAI-kompatiblen Anbieters (z. B. [OpenRouter](https://openrouter.ai))
+- Optional: API-Key eines OpenAI-kompatiblen Anbieters (z. B. [OpenRouter](https://openrouter.ai))
+  für Rechnungen ohne E-Rechnungsdaten. Ohne Key werden nur XRechnung und
+  ZUGFeRD/Factur-X verarbeitet.
 
 ## LLM-API einrichten (einmalig)
 
@@ -73,7 +81,30 @@ pip install -r requirements.txt
 cp .env.example .env
 ```
 
-Dann `.env` mit den eigenen Zugangsdaten befüllen:
+Dann `.env` mit den eigenen Zugangsdaten befüllen. Beim Start prüft der
+Dienst nur die Variablen der aktiven Features und meldet fehlende gesammelt.
+
+### Feature-Schalter
+
+| Variable | Standard | Wirkung |
+| --- | --- | --- |
+| `ENABLE_MAIL_WATCHER` | `true` | IMAP-IDLE-Überwachung + Rückversand per SMTP |
+| `ENABLE_HTTP_API` | `false` | HTTP-API `POST /girocode`, Web-Oberfläche `GET /`, `GET /health` |
+
+Erlaubte Werte: `true/false`, `1/0`, `yes/no`, `on/off`. Sind beide aus,
+bricht der Start mit einer Meldung ab. Die Standardwerte entsprechen dem
+bisherigen Verhalten – bestehende Installationen laufen nach einem Update
+unverändert weiter.
+
+### HTTP-API
+
+| Variable | Beschreibung | Standard |
+| --- | --- | --- |
+| `API_TOKEN` | Optional: Token für `POST /girocode`. **Leer = keine Authentifizierung** (Warnung im Log) – dann nur im vertrauenswürdigen Netz betreiben. Erzeugen: `openssl rand -hex 32` | leer |
+| `API_PORT` | Port im Container | `8000` |
+| `MAX_UPLOAD_MB` | Maximale Upload-Größe | `10` |
+
+### Mail-Watcher und LLM
 
 | Variable | Beschreibung | Beispiel |
 | --- | --- | --- |
@@ -89,7 +120,7 @@ Dann `.env` mit den eigenen Zugangsdaten befüllen:
 | `SMTP_PASSWORD` | SMTP-Passwort / App-Passwort | |
 | `SMTP_FROM` | Optional: Absenderadresse im `From`-Header, falls abweichend von `SMTP_USER` (Login erfolgt weiterhin mit `SMTP_USER`; Provider muss "Senden im Namen von" erlauben, sonst greifen SPF/DKIM nicht) | `noreply@example.com` |
 | `LLM_API_BASE_URL` | API-Endpunkt (OpenAI-kompatibel) | `https://openrouter.ai/api/v1` |
-| `LLM_API_KEY` | API-Key des Anbieters | `sk-or-v1-…` |
+| `LLM_API_KEY` | Optional: API-Key des Anbieters. Ohne Key kein LLM-Fallback | `sk-or-v1-…` |
 | `LLM_MODEL` | Modell-ID | `qwen/qwen3-vl-8b-instruct` |
 | `LLM_MAX_PAGES` | Max. Seiten pro PDF (0 = alle) | `3` |
 
@@ -192,6 +223,84 @@ GitHub-Repo – das gebaute Image entspricht also dem ausgecheckten Stand.
 > ein `docker login ghcr.io` mit einem PAT (Scope `read:packages`) nötig.
 > Die Datei `.env` ist durch `.dockerignore` vom Image-Build ausgeschlossen.
 
+## API-Modus, Web-Oberfläche und Kurzbefehl
+
+Mit `ENABLE_HTTP_API=true` (und Port-Freigabe, siehe
+[docker-compose.yml](docker-compose.yml)) stehen bereit:
+
+| Endpunkt | Zweck |
+| --- | --- |
+| `GET /` | Web-Oberfläche: PDF/XML ablegen oder auswählen, QR-Code und Felder zum Kopieren |
+| `POST /girocode` | Rechnung hochladen, GiroCode als JSON zurück |
+| `GET /health` | `ok` – für den Healthcheck (im Image enthalten) |
+
+Nur-API-Betrieb, z. B. auf einem Raspberry Pi im Heimnetz:
+
+```yaml
+environment:
+  ENABLE_MAIL_WATCHER: "false"
+  ENABLE_HTTP_API: "true"
+  # API_TOKEN: "…"   # optional
+ports:
+  - "8000:8000"
+```
+
+Die Web-Oberfläche ist dann unter `http://<host>:8000/` erreichbar. Mit
+`API_TOKEN` fragt sie das Token beim ersten Upload ab und merkt es sich im
+Browser.
+
+### `POST /girocode`
+
+- Body `multipart/form-data`, Feld `file` (PDF oder XML). Mehrere Felder
+  `file` sind erlaubt, z. B. PDF und XRechnung-XML derselben Rechnung.
+- Header `Authorization: Bearer <API_TOKEN>`, nur wenn `API_TOKEN` gesetzt ist.
+
+```bash
+curl -F file=@rechnung.pdf http://<host>:8000/girocode
+```
+
+Antwort (HTTP 200):
+
+```json
+{
+  "name": "Muster GmbH", "iban": "DE89370400440532013000", "bic": "COBADEFFXXX",
+  "amount": "119.00", "reference": "RE-2026-042",
+  "source": "ZUGFeRD/Factur-X",
+  "png": "<Base64-PNG des GiroCodes>"
+}
+```
+
+Fehler kommen als `{"error": "…"}`:
+
+| Status | Bedeutung |
+| --- | --- |
+| 400 | keine Datei oder weder PDF noch XML |
+| 401 | Token fehlt oder falsch (nur mit `API_TOKEN`) |
+| 411 | `Content-Length` fehlt |
+| 413 | größer als `MAX_UPLOAD_MB` |
+| 422 | keine Zahlungsdaten bzw. keine IBAN gefunden |
+| 502 | LLM-API nicht erreichbar – später erneut versuchen |
+
+### Kurzbefehl (iPhone/Mac)
+
+1. Kurzbefehl anlegen, „Im Share-Sheet anzeigen“, Eingabe: PDFs und Dateien.
+2. „Inhalte von URL abrufen“: `http://<host>:8000/girocode`, Methode POST,
+   Anfragetext „Formular“, Feld `file` = Kurzbefehleingabe; ggf. Header
+   `Authorization` = `Bearer <API_TOKEN>`.
+3. Wenn das Ergebnis `error` enthält: anzeigen und stoppen.
+4. `png` aus dem Ergebnis → „Base64 decodieren“ → „Name festlegen“
+   `girocode.png` → „Übersicht“.
+5. Optional Name, IBAN, Betrag und Verwendungszweck als Text anzeigen.
+
+Den QR-Code kann die Kamera desselben iPhones nicht scannen: Bild in Fotos
+sichern und in der Banking-App importieren (sofern unterstützt) oder die
+Felder kopieren.
+
+> **Hinweis:** Im Heimnetz läuft die Verbindung per HTTP unverschlüsselt.
+> Für den Zugriff von unterwegs ein VPN (z. B. WireGuard der FRITZ!Box) oder
+> einen HTTPS-Reverse-Proxy mit `API_TOKEN` verwenden – die API nicht
+> ungeschützt ins Internet stellen.
+
 ## Unterstützte Rechnungsformate
 
 ### Strukturierte E-Rechnungen (automatisch, kein LLM nötig)
@@ -244,6 +353,9 @@ invoice_watcher/
 ├── llm_extractor.py     # LLM-Fallback via OpenAI-kompatibler API
 ├── epc_qr.py            # EPC-QR-Code-Erzeugung
 ├── mailer.py            # SMTP-E-Mail-Versand
+├── api.py               # HTTP-API (FastAPI) und Auslieferung der Web-Oberfläche
+├── static/index.html    # Web-Oberfläche (Drag & Drop)
+├── healthcheck.py       # Docker-HEALTHCHECK, prüft /health nur mit aktiver API
 ├── tests/               # pytest, Testrechnungen werden zur Laufzeit erzeugt
 ├── requirements.txt
 ├── requirements-dev.txt # zusätzlich pytest
