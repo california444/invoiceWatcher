@@ -131,3 +131,35 @@ def test_validate_api_needs_no_watcher_settings(base_env):
     base_env.delenv("SMTP_HOST")
     base_env.delenv("LLM_API_KEY")
     assert config.validate(API_ONLY) == []
+
+
+# ---------------------------------------------------------------------------
+# HTTP-API
+# ---------------------------------------------------------------------------
+
+def test_api_defaults():
+    api = config.api()
+    assert (api.port, api.token, api.max_upload_bytes) == (8000, None, 10 * 1024 * 1024)
+
+
+def test_api_token_and_limits(base_env):
+    base_env.setenv("API_TOKEN", "geheim")
+    base_env.setenv("API_PORT", "8080")
+    base_env.setenv("MAX_UPLOAD_MB", "2")
+    api = config.api()
+    assert (api.port, api.token, api.max_upload_bytes) == (8080, "geheim", 2 * 1024 * 1024)
+
+
+@pytest.mark.parametrize("name, value", [
+    ("API_PORT", "0"), ("API_PORT", "70000"), ("API_PORT", "http"), ("MAX_UPLOAD_MB", "0"),
+])
+def test_api_invalid_values(base_env, name, value):
+    base_env.setenv(name, value)
+    with pytest.raises(ConfigError, match=name):
+        config.api()
+
+
+def test_validate_api_reports_invalid_port(base_env):
+    base_env.setenv("API_PORT", "x")
+    [problem] = config.validate(API_ONLY)
+    assert problem.startswith("HTTP-API:")

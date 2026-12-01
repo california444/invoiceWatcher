@@ -109,7 +109,7 @@ Diese Anbieter unterstützen IMAP IDLE standardmäßig. Normale Zugangsdaten ver
 
 ```bash
 source .venv/bin/activate
-python invoice_watcher.py
+python main.py
 ```
 
 Der Watcher läuft im Vordergrund und gibt Statusmeldungen auf der Konsole aus.  
@@ -131,7 +131,7 @@ Für automatischen Start beim Login eine Datei
   <key>ProgramArguments</key>
   <array>
     <string>/Users/roman/Nextcloud/Roman/12_Code/01_BobbyCar/control/invoice_watcher/.venv/bin/python</string>
-    <string>/Users/roman/Nextcloud/Roman/12_Code/01_BobbyCar/control/invoice_watcher/invoice_watcher.py</string>
+    <string>/Users/roman/Nextcloud/Roman/12_Code/01_BobbyCar/control/invoice_watcher/main.py</string>
   </array>
   <key>WorkingDirectory</key>
   <string>/Users/roman/Nextcloud/Roman/12_Code/01_BobbyCar/control/invoice_watcher</string>
@@ -236,7 +236,10 @@ Der QR-Code wird als `girocode.png` an die versendete E-Mail angehängt.
 
 ```text
 invoice_watcher/
-├── invoice_watcher.py   # Entry-Point, IMAP-IDLE-Loop, Orchestrierung
+├── main.py              # Entry-Point, startet Features je nach Schalter
+├── config.py            # Konfiguration aus Umgebungsvariablen, Startprüfung
+├── extraction.py        # Zahlungsdaten: XRechnung → ZUGFeRD → LLM
+├── invoice_watcher.py   # Mail-Watcher: IMAP-IDLE-Loop, Rückversand per SMTP
 ├── invoice_parser.py    # ZUGFeRD / XRechnung XML-Extraktion
 ├── llm_extractor.py     # LLM-Fallback via OpenAI-kompatibler API
 ├── epc_qr.py            # EPC-QR-Code-Erzeugung

@@ -37,4 +37,4 @@ ENV APP_BASE_IMAGE=${BASE_IMAGE} \
 
 USER app
 
-ENTRYPOINT ["python", "invoice_watcher.py"]
+ENTRYPOINT ["python", "main.py"]

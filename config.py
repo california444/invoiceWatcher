@@ -128,6 +128,31 @@ def llm() -> Optional[LlmConfig]:
 
 
 # ---------------------------------------------------------------------------
+# HTTP-API
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class ApiConfig:
+    port: int
+    token: Optional[str]  # None = keine Authentifizierung
+    max_upload_bytes: int
+
+
+def api() -> ApiConfig:
+    port = _int("API_PORT", 8000)
+    if not 1 <= port <= 65535:
+        raise ConfigError(f"API_PORT={port} liegt nicht zwischen 1 und 65535.")
+    max_mb = _int("MAX_UPLOAD_MB", 10)
+    if max_mb < 1:
+        raise ConfigError(f"MAX_UPLOAD_MB={max_mb} muss mindestens 1 sein.")
+    return ApiConfig(
+        port=port,
+        token=_get("API_TOKEN") or None,
+        max_upload_bytes=max_mb * 1024 * 1024,
+    )
+
+
+# ---------------------------------------------------------------------------
 # IMAP-Konten (nur Mail-Watcher)
 # ---------------------------------------------------------------------------
 
@@ -199,6 +224,12 @@ def validate(active: Features) -> list[str]:
                 check()
             except ConfigError as exc:
                 problems.append(f"Mail-Watcher: {exc}")
+
+    if active.http_api:
+        try:
+            api()
+        except ConfigError as exc:
+            problems.append(f"HTTP-API: {exc}")
 
     try:
         llm()
