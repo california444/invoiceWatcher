@@ -68,8 +68,8 @@ jobs:
         # Start gelesen, der Import braucht also keine Zugangsdaten.
         run: >
           docker run --rm --entrypoint python invoicewatcher:test
-          -c "import imapclient, certifi, facturx, lxml, pymupdf, PIL, qrcode, dotenv, openai;
-          import config, extraction, epc_qr, invoice_parser, invoice_watcher, llm_extractor, mailer; print('ok')"
+          -c "import imapclient, certifi, facturx, lxml, pymupdf, PIL, qrcode, dotenv, openai, fastapi, uvicorn, multipart;
+          import api, config, extraction, epc_qr, invoice_parser, invoice_watcher, llm_extractor, mailer, main; print('ok')"
 
       - name: pytest im gebauten Image
         # Im Image statt in einer eigenen Python-Umgebung: so laufen die Tests

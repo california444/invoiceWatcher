@@ -25,8 +25,8 @@ from imapclient import IMAPClient
 
 import config
 from config import ImapAccount
-from epc_qr import PaymentData, generate_epc_qr
-from extraction import extract_attachments, extract_payment_data, mask_iban
+from epc_qr import generate_epc_qr
+from extraction import extract_attachments, extract_payment_data, mask_iban, to_payment
 from llm_extractor import LlmApiError
 from mailer import send_girocode
 
@@ -256,14 +256,7 @@ def _handle_message(uid: int, raw: bytes, account: ImapAccount) -> bool:
         payment_data.get("reference") or "-",
     )
 
-    pd = PaymentData(
-        name=payment_data.get("name") or "",
-        iban=payment_data["iban"],
-        bic=payment_data.get("bic") or "",
-        amount=float(payment_data.get("amount") or 0),
-        reference=payment_data.get("reference") or "",
-    )
-    qr_png = generate_epc_qr(pd)
+    qr_png = generate_epc_qr(to_payment(payment_data))
 
     smtp = config.smtp()
     send_girocode(

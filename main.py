@@ -86,6 +86,10 @@ def run_api() -> None:
     from api import app
 
     api = config.api()
+    if api.token is None:
+        logger.warning("HTTP-API ohne Authentifizierung (kein API_TOKEN) – "
+                       "nur im vertrauenswürdigen Netz betreiben.")
+    logger.info("HTTP-API auf Port %d.", api.port)
     uvicorn.Server(uvicorn.Config(app, host="0.0.0.0", port=api.port, log_config=None)).run()
 
 

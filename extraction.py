@@ -9,6 +9,7 @@ from email.message import Message
 from typing import Optional
 
 import config
+from epc_qr import PaymentData
 from invoice_parser import parse_pdf, parse_xml_attachment
 from llm_extractor import extract_from_pdf
 
@@ -82,6 +83,17 @@ def extract_attachments(msg: Message) -> tuple[list[bytes], list[bytes]]:
             xmls.append(payload)
 
     return pdfs, xmls
+
+
+def to_payment(data: dict) -> PaymentData:
+    """Wandelt das Ergebnis von extract_payment_data() in PaymentData für den GiroCode um."""
+    return PaymentData(
+        name=data.get("name") or "",
+        iban=data["iban"],
+        bic=data.get("bic") or "",
+        amount=float(data.get("amount") or 0),
+        reference=data.get("reference") or "",
+    )
 
 
 def mask_iban(iban: Optional[str]) -> str:
