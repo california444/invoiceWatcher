@@ -15,7 +15,7 @@ services:
       TZ: "Europe/Berlin"
       # Feature-Schalter (Healthcheck ist im Image, prüft /health nur mit API)
       ENABLE_MAIL_WATCHER: "true"
-      ENABLE_HTTP_API: "false"
+      ENABLE_HTTP_API: "true"
       # HTTP-API: ohne API_TOKEN keine Authentifizierung (nur im Heimnetz!)
       # API_TOKEN: "ausgabe-von-openssl-rand-hex-32"
       # API_PORT: "8000"
