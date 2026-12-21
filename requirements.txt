@@ -8,5 +8,5 @@ qrcode[pil]>=8.2
 python-dotenv>=1.2.4
 openai>=3.60.0
 fastapi>=0.165.0
-uvicorn>=0.55.0
+uvicorn>=0.58.0
 python-multipart>=0.0.34
