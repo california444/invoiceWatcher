@@ -79,6 +79,13 @@ def start_watchers() -> None:
         threading.Thread(target=run, args=(account,), daemon=True, name=account.user).start()
 
 
+def _skip_health_check(record: logging.LogRecord) -> bool:
+    """Unterdrückt Access-Logs für GET /health (Docker-Healthcheck alle paar Sekunden)."""
+    # uvicorn.access: args = (client_addr, method, path, http_version, status_code)
+    args = record.args
+    return not (isinstance(args, tuple) and len(args) >= 3 and args[2] == "/health")
+
+
 def run_api() -> None:
     """Blockiert, bis uvicorn per SIGTERM/SIGINT beendet wird."""
     import uvicorn
@@ -90,6 +97,7 @@ def run_api() -> None:
         logger.warning("HTTP-API ohne Authentifizierung (kein API_TOKEN) – "
                        "nur im vertrauenswürdigen Netz betreiben.")
     logger.info("HTTP-API auf Port %d.", api.port)
+    logging.getLogger("uvicorn.access").addFilter(_skip_health_check)
     uvicorn.Server(uvicorn.Config(app, host="0.0.0.0", port=api.port, log_config=None)).run()
 
 
